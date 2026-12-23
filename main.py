@@ -43,15 +43,17 @@ WAR_QUOTES = [
 ]
 
 id_mapping = {
-    '3390827': 470649318580158477,
-    '4160283': 945029469775757412,
-    '4154808': 1300383789348032522,
-    '1016908': 680241134756429890,
-    '2182598': 160199241959079938,
-    '2639261': 402969384542273536,
-    '3885932': 1444327086830391346,
-    '2968955': 1074956435127013426,
-    '2769112': 1475568866162774206
+    '3390827': 470649318580158477, #Frydag
+    '4160283': 945029469775757412, #Kal
+    '4154808': 1300383789348032522, #Halfway
+    '1016908': 680241134756429890, #Threetimes
+    '2182598': 160199241959079938, #Dmin
+    '2639261': 402969384542273536, #Spiggy
+    '3885932': 1444327086830391346, #Dave
+    '2968955': 1074956435127013426, #Kruder
+    '2427000': 651936602007797762, #Dauner
+    '4225452': 1516551338215866570, #Kit
+    '1426475': 531071651132211224 #Msi
 }
 # endregion
 
@@ -788,6 +790,74 @@ class ArchiveSelectView(discord.ui.View):
         await interaction.response.edit_message(content="**The Grand Ledger**", view=MainDashboardView())
 # endregion
 
+# region Secret Santa
+async def run_secret_santa():
+    """Fetch current faction members, draw a single random gifting circle and DM each giver privately.
+    Pairings are never stored or logged anywhere, so only each giver ever learns their own recipient."""
+    url = f"https://api.torn.com/faction/?selections=basic&key={TORN_API_KEY}"
+    async with aiohttp.ClientSession() as session:
+        async with session.get(url) as response:
+            if response.status != 200:
+                return None, "The Torn API did not answer our summons. Try again anon."
+            data = await response.json()
+
+    if "error" in data:
+        return None, f"The Torn API refused us: {data['error'].get('error', 'Unknown error')}"
+
+    members = data.get("members", {})
+    participants = []
+    unlinked = []
+    for member_id, member_info in members.items():
+        name = member_info.get("name", f"[{member_id}]")
+        discord_id = id_mapping.get(str(member_id))
+        if discord_id:
+            participants.append({"torn_id": str(member_id), "name": name, "discord_id": discord_id})
+        else:
+            unlinked.append(name)
+
+    if len(participants) < 2:
+        return None, "At least two faction members with linked Discord accounts are required for a Secret Santa."
+
+    # Shuffle and have each person gift the next in line: one big circle, nobody draws themselves.
+    random.SystemRandom().shuffle(participants)
+    failed = []
+    for i, giver in enumerate(participants):
+        receiver = participants[(i + 1) % len(participants)]
+        user = bot.get_user(giver["discord_id"])
+        try:
+            if not user:
+                user = await bot.fetch_user(giver["discord_id"])
+            await user.send(
+                "🎅 **Ho ho ho! The Secret Santa lots hath been drawn!** 🎁\n\n"
+                f"Thou art charged with bestowing a gift upon **{receiver['name']}** "
+                f"([{receiver['torn_id']}](https://www.torn.com/profiles.php?XID={receiver['torn_id']})).\n\n"
+                "Keep thy charge secret, lest the magic be undone! 🤫"
+            )
+        except Exception:
+            failed.append(giver["name"])
+
+    summary = f"🎄 **Secret Santa drawn!** {len(participants) - len(failed)} of {len(participants)} participants hath received their charge by private message."
+    if failed:
+        summary += f"\n⚠️ Could not deliver to: {', '.join(failed)} (their DMs may be closed). Their recipients will go without a Santa unless the draw is redone."
+    if unlinked:
+        summary += f"\nℹ️ Excluded (no linked Discord account): {', '.join(unlinked)}"
+    return True, summary
+
+class SecretSantaConfirmView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=180)
+
+    @discord.ui.button(label="Draw the Lots", style=discord.ButtonStyle.success, emoji="🎁")
+    async def confirm_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(content="🎅 Drawing lots and dispatching ravens... Please wait.", view=None)
+        _, message = await run_secret_santa()
+        await interaction.edit_original_response(content=message, view=MainDashboardView())
+
+    @discord.ui.button(label="Return", style=discord.ButtonStyle.danger)
+    async def home_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(content="**The Grand Ledger**", view=MainDashboardView())
+# endregion
+
 # region Main UI & Commands
 class MainDashboardView(discord.ui.View):
     def __init__(self):
@@ -811,6 +881,18 @@ class MainDashboardView(discord.ui.View):
             
         view = ArchiveSelectView(archives)
         await interaction.response.edit_message(content="Pray, choose a historical parchment from the dropdown below:", view=view)
+
+    @discord.ui.button(label="Secret Santa", style=discord.ButtonStyle.success, custom_id="btn_secret_santa", emoji="🎅")
+    async def secret_santa_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(
+            content=(
+                "🎅 **Secret Santa**\n"
+                "This shall assign every faction member with a linked Discord account a random person to gift, "
+                "and send each their charge by private message. Nobody (not even thee) shall see the pairings.\n\n"
+                "⚠️ Drawing again later shall create entirely new pairings. Proceed?"
+            ),
+            view=SecretSantaConfirmView()
+        )
 
 @bot.tree.command(name="call", description="Summon the grand ledger of war")
 async def call_command(interaction: discord.Interaction):
